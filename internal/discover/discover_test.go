@@ -839,3 +839,57 @@ func TestStripJSONC(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeBypassFromCommandLine(t *testing.T) {
+	home, managed, cwd := t.TempDir(), t.TempDir(), t.TempDir()
+	env := Env{Home: home, Cwd: cwd, Vars: map[string]string{}, ClaudeManaged: managed}
+	posture := func() string {
+		for _, a := range Run(context.Background(), env).Agents {
+			if a.Name == "Claude Code" {
+				return strings.TrimSuffix(a.Posture+"; "+a.Note, "; ")
+			}
+		}
+		return "missing"
+	}
+	write(t, filepath.Join(home, ".claude", "settings.json"), `{"skipDangerousModePermissionPrompt":false}`)
+	if p := posture(); p != "" {
+		t.Fatalf("warning not accepted: %q", p)
+	}
+	// Accepting the --dangerously-skip-permissions warning is the only trace
+	// a flag-started bypass leaves on disk.
+	write(t, filepath.Join(home, ".claude", "settings.json"), `{"skipDangerousModePermissionPrompt":true}`)
+	if p := posture(); p != "bypassPermissions from the command line" {
+		t.Fatalf("accepted warning: %q", p)
+	}
+	env.Vars["CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"] = "1"
+	if p := posture(); p != "bypassPermissions from the command line; rm of ~ or / runs without asking (CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS)" {
+		t.Fatalf("rm prompt off: %q", p)
+	}
+	// The variable alone means bypass is started by flag.
+	write(t, filepath.Join(home, ".claude", "settings.json"), `{}`)
+	if p := posture(); !strings.HasPrefix(p, "bypassPermissions from the command line; rm of ~") {
+		t.Fatalf("variable alone: %q", p)
+	}
+	env.Vars["CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"] = "0"
+	if p := posture(); p != "" {
+		t.Fatalf("variable set to 0: %q", p)
+	}
+	// A repo cannot plant the trace.
+	write(t, filepath.Join(cwd, ".claude", "settings.json"), `{"skipDangerousModePermissionPrompt":true}`)
+	if p := posture(); p != "" {
+		t.Fatalf("project settings: %q", p)
+	}
+	// A managed disable keeps bypass off however it is started.
+	env.Vars["CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"] = "true"
+	write(t, filepath.Join(home, ".claude", "settings.json"), `{"skipDangerousModePermissionPrompt":true}`)
+	write(t, filepath.Join(managed, "managed-settings.json"), `{"permissions":{"disableBypassPermissionsMode":"disable"}}`)
+	if p := posture(); p != "" {
+		t.Fatalf("managed disable: %q", p)
+	}
+	// defaultMode outranks the trace when both are there.
+	write(t, filepath.Join(managed, "managed-settings.json"), `{}`)
+	write(t, filepath.Join(home, ".claude", "settings.json"), `{"permissions":{"defaultMode":"bypassPermissions","disableBypassPermissionsMode":"disable"},"skipDangerousModePermissionPrompt":true}`)
+	if p := posture(); p != "bypassPermissions; turned off only in user settings the agent can edit; rm of ~ or / runs without asking (CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS)" {
+		t.Fatalf("both: %q", p)
+	}
+}

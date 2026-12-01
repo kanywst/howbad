@@ -204,13 +204,25 @@ func fromAgents(env Env) ([]cred.Credential, []Agent) {
 		}
 		out = append(out, found...)
 	}
-	if a := found["Claude Code"]; a != nil && a.Posture == "bypassPermissions" {
+	if a := found["Claude Code"]; a != nil {
+		// The variable only acts in bypassPermissions mode, and only from the
+		// launch environment, which is the shell howbad runs in.
+		rmOff := envTruthy(env.Vars["CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"])
+		if a.Posture == "" && rmOff {
+			a.Posture = "bypassPermissions from the command line"
+		}
+		var notes []string
 		switch {
+		case a.Posture == "":
 		case bypassOffManaged:
 			a.Posture = ""
 		case bypassOffUser:
-			a.Note = "turned off only in user settings the agent can edit"
+			notes = append(notes, "turned off only in user settings the agent can edit")
 		}
+		if a.Posture != "" && rmOff {
+			notes = append(notes, "rm of ~ or / runs without asking (CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS)")
+		}
+		a.Note = strings.Join(notes, "; ")
 	}
 	for _, name := range sortedKeys(agentHomes) {
 		for _, d := range agentHomes[name] {
@@ -334,6 +346,15 @@ func projectServers(env Env, doc map[string]any) map[string]map[string]any {
 	return out
 }
 
+// envTruthy accepts the usual spellings of a boolean environment variable.
+func envTruthy(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
 // bypassDisableValue: disableBypassPermissionsMode works from any scope.
 func bypassDisableValue(doc map[string]any) (string, bool) {
 	perms, _ := doc["permissions"].(map[string]any)
@@ -347,6 +368,11 @@ func posture(agent string, doc map[string]any) string {
 		perms, _ := doc["permissions"].(map[string]any)
 		if mode, _ := perms["defaultMode"].(string); mode == "bypassPermissions" {
 			return "bypassPermissions"
+		}
+		// Set when the user accepts the warning that --dangerously-skip-permissions
+		// or --permission-mode bypassPermissions shows on first start.
+		if v, _ := doc["skipDangerousModePermissionPrompt"].(bool); v {
+			return "bypassPermissions from the command line"
 		}
 	case "Codex":
 		sandbox, _ := doc["sandbox_mode"].(string)
