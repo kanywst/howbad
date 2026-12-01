@@ -142,7 +142,7 @@ func fromAgents(env Env) ([]cred.Credential, []Agent) {
 
 	// Only a managed disable is out of the agent's reach; a user-level one
 	// is a file the agent can edit back, so the warning stays, annotated.
-	bypassOffManaged, bypassOffUser := false, false
+	bypassOffManaged, bypassOffUser, bypassAccepted := false, false, false
 	for _, f := range agentFiles(env) {
 		data, err := readConfig(f.path)
 		if err != nil {
@@ -170,6 +170,12 @@ func fromAgents(env Env) ([]cred.Credential, []Agent) {
 		// project-level disable only covers that project.
 		if p := posture(f.agent, doc); p != "" && !f.project {
 			a.Posture = p
+		}
+		// Set when the user accepts the warning that --dangerously-skip-permissions
+		// or --permission-mode bypassPermissions shows on first start. It stays
+		// set after the flag is dropped, so it only stands in for defaultMode.
+		if v, _ := doc["skipDangerousModePermissionPrompt"].(bool); v && f.agent == "Claude Code" && !f.project {
+			bypassAccepted = true
 		}
 		if v, set := bypassDisableValue(doc); f.agent == "Claude Code" && !f.project && set {
 			if env.ClaudeManaged != "" && strings.HasPrefix(f.path, env.ClaudeManaged+string(filepath.Separator)) {
@@ -208,14 +214,19 @@ func fromAgents(env Env) ([]cred.Credential, []Agent) {
 		// The variable only acts in bypassPermissions mode, and only from the
 		// launch environment, which is the shell howbad runs in.
 		rmOff := envTruthy(env.Vars["CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"])
-		if a.Posture == "" && rmOff {
-			a.Posture = "bypassPermissions from the command line"
-		}
 		var notes []string
+		if a.Posture == "" && (bypassAccepted || rmOff) {
+			a.Posture = "bypassPermissions"
+			if bypassAccepted {
+				notes = append(notes, "started by flag: the bypass warning was accepted")
+			} else {
+				notes = append(notes, "started by flag")
+			}
+		}
 		switch {
 		case a.Posture == "":
 		case bypassOffManaged:
-			a.Posture = ""
+			a.Posture, notes = "", nil
 		case bypassOffUser:
 			notes = append(notes, "turned off only in user settings the agent can edit")
 		}
@@ -368,11 +379,6 @@ func posture(agent string, doc map[string]any) string {
 		perms, _ := doc["permissions"].(map[string]any)
 		if mode, _ := perms["defaultMode"].(string); mode == "bypassPermissions" {
 			return "bypassPermissions"
-		}
-		// Set when the user accepts the warning that --dangerously-skip-permissions
-		// or --permission-mode bypassPermissions shows on first start.
-		if v, _ := doc["skipDangerousModePermissionPrompt"].(bool); v {
-			return "bypassPermissions from the command line"
 		}
 	case "Codex":
 		sandbox, _ := doc["sandbox_mode"].(string)

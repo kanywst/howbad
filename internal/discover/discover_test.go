@@ -858,16 +858,16 @@ func TestClaudeBypassFromCommandLine(t *testing.T) {
 	// Accepting the --dangerously-skip-permissions warning is the only trace
 	// a flag-started bypass leaves on disk.
 	write(t, filepath.Join(home, ".claude", "settings.json"), `{"skipDangerousModePermissionPrompt":true}`)
-	if p := posture(); p != "bypassPermissions from the command line" {
+	if p := posture(); p != "bypassPermissions; started by flag: the bypass warning was accepted" {
 		t.Fatalf("accepted warning: %q", p)
 	}
 	env.Vars["CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"] = "1"
-	if p := posture(); p != "bypassPermissions from the command line; rm of ~ or / runs without asking (CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS)" {
+	if p := posture(); p != "bypassPermissions; started by flag: the bypass warning was accepted; rm of ~ or / runs without asking (CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS)" {
 		t.Fatalf("rm prompt off: %q", p)
 	}
 	// The variable alone means bypass is started by flag.
 	write(t, filepath.Join(home, ".claude", "settings.json"), `{}`)
-	if p := posture(); !strings.HasPrefix(p, "bypassPermissions from the command line; rm of ~") {
+	if p := posture(); p != "bypassPermissions; started by flag; rm of ~ or / runs without asking (CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS)" {
 		t.Fatalf("variable alone: %q", p)
 	}
 	env.Vars["CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"] = "0"
@@ -886,6 +886,14 @@ func TestClaudeBypassFromCommandLine(t *testing.T) {
 	if p := posture(); p != "" {
 		t.Fatalf("managed disable: %q", p)
 	}
+	// A later file with only the trace does not replace a defaultMode bypass.
+	write(t, filepath.Join(managed, "managed-settings.json"), `{"permissions":{"defaultMode":"bypassPermissions"}}`)
+	write(t, filepath.Join(managed, "managed-settings.d", "10-x.json"), `{"skipDangerousModePermissionPrompt":true}`)
+	delete(env.Vars, "CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS")
+	if p := posture(); p != "bypassPermissions" {
+		t.Fatalf("defaultMode then trace: %q", p)
+	}
+	env.Vars["CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS"] = "true"
 	// defaultMode outranks the trace when both are there.
 	write(t, filepath.Join(managed, "managed-settings.json"), `{}`)
 	write(t, filepath.Join(home, ".claude", "settings.json"), `{"permissions":{"defaultMode":"bypassPermissions","disableBypassPermissionsMode":"disable"},"skipDangerousModePermissionPrompt":true}`)
