@@ -803,6 +803,51 @@ func TestZedContextServers(t *testing.T) {
 	}
 }
 
+func TestOpenCodeMCP(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	ghp := func(r rune) string { return "ghp_" + strings.Repeat(string(r), 36) }
+	// V2 nests servers under mcp.servers.
+	write(t, filepath.Join(home, ".config", "opencode", "opencode.jsonc"), `{
+  // global
+  "mcp": {
+    "servers": {
+      "gh": { "type": "local", "command": ["gh-mcp", "--token", "`+ghp('a')+`"], "environment": { "GITHUB_TOKEN": "`+ghp('b')+`" }, },
+      "remote": { "type": "remote", "url": "https://mcp.example.com/mcp", "headers": { "Authorization": "Bearer `+ghp('c')+`" } },
+      "ref": { "type": "local", "command": ["x"], "environment": { "GITHUB_TOKEN": "{env:GITHUB_TOKEN}" } },
+    },
+  },
+}
+`)
+	// V1 put server names directly under mcp.
+	write(t, filepath.Join(cwd, "opencode.json"), `{"mcp":{"p":{"type":"local","command":["x"],"environment":{"GITHUB_TOKEN":"`+ghp('d')+`"}}}}`)
+
+	res := Run(context.Background(), Env{Home: home, Cwd: cwd, Vars: map[string]string{}})
+	var n, repoLocal int
+	for _, c := range res.Credentials {
+		for _, a := range c.HandedTo {
+			if a == "OpenCode" {
+				n++
+				if c.RepoLocal {
+					repoLocal++
+				}
+			}
+		}
+	}
+	// gh: command arg + environment; remote: header; ref: none; project: 1.
+	if n != 4 || repoLocal != 1 {
+		t.Errorf("OpenCode credentials: got %d (repo-local %d), want 4 (1): %+v", n, repoLocal, res.Credentials)
+	}
+	var found bool
+	for _, a := range res.Agents {
+		if a.Name == "OpenCode" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("OpenCode not listed in agents: %+v", res.Agents)
+	}
+}
+
 func TestZedLegacyPostureAndConfigDir(t *testing.T) {
 	home := t.TempDir()
 	xdg := filepath.Join(home, "xdg")

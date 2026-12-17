@@ -72,6 +72,8 @@ func agentFiles(env Env) []agentFile {
 		{agent: "Codex", path: filepath.Join(codexHome(env), "config.toml"), toml: true},
 		{agent: "Continue", path: filepath.Join(h, ".continue", "config.yaml"), yaml: true},
 		{agent: "Continue", path: filepath.Join(h, ".continue", "config.json")},
+		{agent: "OpenCode", path: filepath.Join(xdgConfig(env), "opencode", "opencode.json"), jsonc: true},
+		{agent: "OpenCode", path: filepath.Join(xdgConfig(env), "opencode", "opencode.jsonc"), jsonc: true},
 	}
 	files = append(files, continueBlocks(filepath.Join(h, ".continue", "mcpServers"), false)...)
 	if d := env.ClaudeManaged; d != "" {
@@ -109,6 +111,10 @@ func agentFiles(env Env) []agentFile {
 			agentFile{agent: "Devin Desktop", path: filepath.Join(c, ".devin", "mcp_config.json"), project: true},
 			agentFile{agent: "Devin Desktop", path: filepath.Join(c, ".devin", "mcp_config.local.json"), project: true},
 			agentFile{agent: "Codex", path: filepath.Join(c, ".codex", "config.toml"), toml: true, project: true},
+			agentFile{agent: "OpenCode", path: filepath.Join(c, "opencode.json"), project: true, jsonc: true},
+			agentFile{agent: "OpenCode", path: filepath.Join(c, "opencode.jsonc"), project: true, jsonc: true},
+			agentFile{agent: "OpenCode", path: filepath.Join(c, ".opencode", "opencode.json"), project: true, jsonc: true},
+			agentFile{agent: "OpenCode", path: filepath.Join(c, ".opencode", "opencode.jsonc"), project: true, jsonc: true},
 		)
 	}
 	return files
@@ -124,6 +130,7 @@ var agentHomes = map[string][]string{
 	"GitHub Copilot": {".copilot"},
 	"Cline":          {".cline"},
 	"Zed":            {".config/zed"},
+	"OpenCode":       {".config/opencode"},
 }
 
 func fromAgents(env Env) ([]cred.Credential, []Agent) {
@@ -283,6 +290,17 @@ func servers(doc map[string]any) map[string]map[string]any {
 			}
 		}
 	}
+	// OpenCode: mcp.servers since V2, server names directly under mcp before.
+	if mcp, ok := doc["mcp"].(map[string]any); ok {
+		if v2, ok := mcp["servers"].(map[string]any); ok {
+			mcp = v2
+		}
+		for _, name := range sortedKeys(mcp) {
+			if sm, ok := mcp[name].(map[string]any); ok {
+				put(name, sm)
+			}
+		}
+	}
 	// Continue's legacy config.json nests them under experimental.
 	exp, _ := doc["experimental"].(map[string]any)
 	legacy, _ := exp["modelContextProtocolServers"].([]any)
@@ -415,6 +433,8 @@ func serverCreds(agent, server, src string, s map[string]any) []cred.Credential 
 		}
 	}
 	out = append(out, envBlockCreds(agent, via, src, stringMap(s["env"]))...)
+	// OpenCode names the block environment.
+	out = append(out, envBlockCreds(agent, via, src, stringMap(s["environment"]))...)
 	ro, _ := s["requestOptions"].(map[string]any)
 	// Zed: oauth.client_secret on a remote server, and the values an
 	// extension-provided server is configured with (a PAT, typically).
@@ -430,6 +450,8 @@ func serverCreds(agent, server, src string, s map[string]any) []cred.Credential 
 		out = append(out, envBlockCreds(agent, via, src, stringMap(cmd["env"]))...)
 		args = append(stringSlice(cmd["args"]), args...)
 	}
+	// OpenCode puts the program and its arguments in one command array.
+	args = append(stringSlice(s["command"]), args...)
 	for i, a := range args {
 		switch {
 		case strings.Contains(a, "="):
