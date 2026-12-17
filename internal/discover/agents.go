@@ -25,6 +25,8 @@ type agentFile struct {
 	settings bool
 	// jsonc: the editor writes comments and trailing commas into the file.
 	jsonc bool
+	// inline: the config itself, for configs passed in an environment variable.
+	inline string
 }
 
 // ClaudeManagedDir holds the admin-deployed settings and MCP servers that
@@ -73,6 +75,7 @@ func agentFiles(env Env) []agentFile {
 		{agent: "Continue", path: filepath.Join(h, ".continue", "config.yaml"), yaml: true},
 		{agent: "Continue", path: filepath.Join(h, ".continue", "config.json")},
 	}
+	files = append(files, openCodeFiles(env)...)
 	files = append(files, continueBlocks(filepath.Join(h, ".continue", "mcpServers"), false)...)
 	if d := env.ClaudeManaged; d != "" {
 		files = append(files,
@@ -124,6 +127,7 @@ var agentHomes = map[string][]string{
 	"GitHub Copilot": {".copilot"},
 	"Cline":          {".cline"},
 	"Zed":            {".config/zed"},
+	"OpenCode":       {".config/opencode"},
 }
 
 func fromAgents(env Env) ([]cred.Credential, []Agent) {
@@ -145,8 +149,14 @@ func fromAgents(env Env) ([]cred.Credential, []Agent) {
 	bypassOffManaged, bypassOffUser, bypassAccepted := false, false, false
 	for _, f := range agentFiles(env) {
 		data, err := readConfig(f.path)
+		if f.inline != "" {
+			data, err = []byte(f.inline), nil
+		}
 		if err != nil {
 			continue
+		}
+		if f.agent == "OpenCode" {
+			data = expandOpenCodeFiles(env, data, filepath.Dir(f.path), f.inline != "")
 		}
 		doc := map[string]any{}
 		if f.toml {
@@ -283,6 +293,25 @@ func servers(doc map[string]any) map[string]map[string]any {
 			}
 		}
 	}
+	// OpenCode: mcp.servers since V2, server names directly under mcp
+	// before. Read both, so a mixed file loses nothing.
+	mcp, _ := doc["mcp"].(map[string]any)
+	v2, _ := mcp["servers"].(map[string]any)
+	// A V1 server can itself be named servers; a server has these fields, a
+	// V2 container does not.
+	if v2["type"] != nil || v2["command"] != nil || v2["url"] != nil {
+		v2 = nil
+	}
+	for _, name := range sortedKeys(v2) {
+		if sm, ok := v2[name].(map[string]any); ok {
+			put(name, sm)
+		}
+	}
+	for _, name := range sortedKeys(mcp) {
+		if sm, ok := mcp[name].(map[string]any); ok && (name != "servers" || v2 == nil) {
+			put(name, sm)
+		}
+	}
 	// Continue's legacy config.json nests them under experimental.
 	exp, _ := doc["experimental"].(map[string]any)
 	legacy, _ := exp["modelContextProtocolServers"].([]any)
@@ -415,6 +444,8 @@ func serverCreds(agent, server, src string, s map[string]any) []cred.Credential 
 		}
 	}
 	out = append(out, envBlockCreds(agent, via, src, stringMap(s["env"]))...)
+	// OpenCode names the block environment.
+	out = append(out, envBlockCreds(agent, via, src, stringMap(s["environment"]))...)
 	ro, _ := s["requestOptions"].(map[string]any)
 	// Zed: oauth.client_secret on a remote server, and the values an
 	// extension-provided server is configured with (a PAT, typically).
@@ -430,6 +461,8 @@ func serverCreds(agent, server, src string, s map[string]any) []cred.Credential 
 		out = append(out, envBlockCreds(agent, via, src, stringMap(cmd["env"]))...)
 		args = append(stringSlice(cmd["args"]), args...)
 	}
+	// OpenCode puts the program and its arguments in one command array.
+	args = append(stringSlice(s["command"]), args...)
 	for i, a := range args {
 		switch {
 		case strings.Contains(a, "="):
@@ -600,6 +633,84 @@ func codexHome(env Env) string {
 		return d
 	}
 	return filepath.Join(env.Home, ".codex")
+}
+
+// openCodeFiles follows OpenCode's config discovery: the system directory,
+// the global directory ($OPENCODE_CONFIG_DIR replaces it), $OPENCODE_CONFIG,
+// $OPENCODE_CONFIG_CONTENT, and opencode.json(c) and .opencode/opencode.json(c)
+// in the working directory and every directory above it.
+func openCodeFiles(env Env) []agentFile {
+	var files []agentFile
+	add := func(dir string, names []string, project bool) {
+		for _, n := range names {
+			files = append(files, agentFile{agent: "OpenCode", path: filepath.Join(dir, n), jsonc: true, project: project})
+		}
+	}
+	names := []string{"opencode.json", "opencode.jsonc"}
+	switch env.GOOS {
+	case "darwin":
+		add("/Library/Application Support/opencode", names, false)
+	case "linux":
+		add("/etc/opencode", names, false)
+	case "windows":
+		if d := env.Vars["ProgramData"]; d != "" {
+			add(filepath.Join(d, "opencode"), names, false)
+		}
+	}
+	global := env.Vars["OPENCODE_CONFIG_DIR"]
+	if global == "" {
+		global = filepath.Join(xdgConfig(env), "opencode")
+	}
+	// config.json is the name OpenCode used before opencode.json.
+	add(global, append([]string{"config.json"}, names...), false)
+	if p := env.Vars["OPENCODE_CONFIG"]; p != "" {
+		files = append(files, agentFile{agent: "OpenCode", path: p, jsonc: true})
+	}
+	if c := env.Vars["OPENCODE_CONFIG_CONTENT"]; c != "" {
+		files = append(files, agentFile{agent: "OpenCode", path: "$OPENCODE_CONFIG_CONTENT", jsonc: true, inline: c})
+	}
+	if env.Cwd == "" {
+		return files
+	}
+	for d := env.Cwd; ; d = filepath.Dir(d) {
+		add(d, names, true)
+		add(filepath.Join(d, ".opencode"), names, true)
+		if filepath.Dir(d) == d {
+			break
+		}
+	}
+	return files
+}
+
+var openCodeFileRef = regexp.MustCompile(`\{file:([^}]+)\}`)
+
+// expandOpenCodeFiles substitutes {file:path} the way OpenCode does before it
+// parses the config: relative to the config's directory, ~/ for home, and an
+// empty string when the file is missing. An inline config has no directory of
+// its own, so relative paths resolve from the working directory OpenCode
+// starts in.
+func expandOpenCodeFiles(env Env, data []byte, dir string, inline bool) []byte {
+	if inline {
+		dir = env.Cwd
+	}
+	return openCodeFileRef.ReplaceAllFunc(data, func(m []byte) []byte {
+		p := string(openCodeFileRef.FindSubmatch(m)[1])
+		switch {
+		case strings.HasPrefix(p, "~/"):
+			p = filepath.Join(env.Home, p[2:])
+		case filepath.IsAbs(p):
+		case dir == "":
+			return nil
+		default:
+			p = filepath.Join(dir, p)
+		}
+		b, err := readConfig(p)
+		if err != nil {
+			return nil
+		}
+		q, _ := json.Marshal(strings.TrimSpace(string(b)))
+		return q[1 : len(q)-1]
+	})
 }
 
 // copilotHome: when COPILOT_HOME is set, the default is not read at all.

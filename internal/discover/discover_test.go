@@ -803,6 +803,108 @@ func TestZedContextServers(t *testing.T) {
 	}
 }
 
+func TestOpenCodeMCP(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	ghp := func(r rune) string { return "ghp_" + strings.Repeat(string(r), 36) }
+	// V2 nests servers under mcp.servers.
+	write(t, filepath.Join(home, ".config", "opencode", "opencode.jsonc"), `{
+  // global
+  "mcp": {
+    "servers": {
+      "gh": { "type": "local", "command": ["gh-mcp", "--token", "`+ghp('a')+`"], "environment": { "GITHUB_TOKEN": "`+ghp('b')+`" }, },
+      "remote": { "type": "remote", "url": "https://mcp.example.com/mcp", "headers": { "Authorization": "Bearer `+ghp('c')+`" } },
+      "ref": { "type": "local", "command": ["x"], "environment": { "GITHUB_TOKEN": "{env:GITHUB_TOKEN}" } },
+    },
+  },
+}
+`)
+	// V1 put server names directly under mcp.
+	write(t, filepath.Join(cwd, "opencode.json"), `{"mcp":{"p":{"type":"local","command":["x"],"environment":{"GITHUB_TOKEN":"`+ghp('d')+`"}}}}`)
+	// A V1 server that is itself named servers.
+	write(t, filepath.Join(cwd, "opencode.jsonc"), `{"mcp":{"servers":{"type":"local","command":["x"],"environment":{"GITHUB_TOKEN":"`+ghp('h')+`"}}}}`)
+	// A mixed file: a V2 servers block beside a V1 entry.
+	write(t, filepath.Join(cwd, ".opencode", "opencode.jsonc"), `{"mcp":{"servers":{"a":{"environment":{"GITHUB_TOKEN":"`+ghp('e')+`"}}},"b":{"environment":{"GITHUB_TOKEN":"`+ghp('f')+`"}}}}`)
+
+	res := Run(context.Background(), Env{Home: home, Cwd: cwd, Vars: map[string]string{}})
+	var n, repoLocal int
+	for _, c := range res.Credentials {
+		for _, a := range c.HandedTo {
+			if a == "OpenCode" {
+				n++
+				if c.RepoLocal {
+					repoLocal++
+				}
+			}
+		}
+	}
+	// gh: command arg + environment; remote: header; ref: none; project
+	// V1: 1; V1 named servers: 1; project mixed: 2.
+	if n != 7 || repoLocal != 4 {
+		t.Errorf("OpenCode credentials: got %d (repo-local %d), want 7 (4): %+v", n, repoLocal, res.Credentials)
+	}
+	var found bool
+	for _, a := range res.Agents {
+		if a.Name == "OpenCode" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("OpenCode not listed in agents: %+v", res.Agents)
+	}
+}
+
+func TestOpenCodeLocationsAndFileRefs(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	ghp := func(r rune) string { return "ghp_" + strings.Repeat(string(r), 36) }
+	srv := func(v string) string { return `{"mcp":{"servers":{"s":{"environment":{"GITHUB_TOKEN":"` + v + `"}}}}}` }
+	dir := filepath.Join(home, "oc")
+	write(t, filepath.Join(dir, "config.json"), srv(ghp('a')))
+	write(t, filepath.Join(home, "explicit.json"), srv(ghp('b')))
+	// A parent of the working directory, and {file:} relative to it.
+	cwd := filepath.Join(root, "repo", "pkg")
+	write(t, filepath.Join(root, "repo", "opencode.json"), srv("{file:tok}"))
+	write(t, filepath.Join(root, "repo", "tok"), ghp('c')+"\n")
+	write(t, filepath.Join(cwd, ".opencode", "opencode.jsonc"), srv("{file:~/.secrets/tok}"))
+	write(t, filepath.Join(home, ".secrets", "tok"), ghp('d'))
+	// Relative {file:} in $OPENCODE_CONFIG_CONTENT resolves from the cwd.
+	write(t, filepath.Join(cwd, "inline-tok"), ghp('g'))
+	// Missing file: OpenCode substitutes an empty string.
+	write(t, filepath.Join(cwd, "opencode.json"), srv("{file:missing}"))
+	// The default global directory is replaced, not added to.
+	write(t, filepath.Join(home, ".config", "opencode", "opencode.json"), srv(ghp('e')))
+
+	res := Run(context.Background(), Env{Home: home, Cwd: cwd, Vars: map[string]string{
+		"OPENCODE_CONFIG_DIR":     dir,
+		"OPENCODE_CONFIG":         filepath.Join(home, "explicit.json"),
+		"OPENCODE_CONFIG_CONTENT": `{"mcp":{"servers":{"s":{"environment":{"GITHUB_TOKEN":"` + ghp('f') + `","GH_TOKEN":"{file:inline-tok}"}}}}}`,
+	}})
+	got := map[string]bool{}
+	inline := 0
+	for _, c := range res.Credentials {
+		for _, a := range c.HandedTo {
+			if a == "OpenCode" {
+				for _, s := range c.Sources {
+					got[s] = true
+					if s == "$OPENCODE_CONFIG_CONTENT" {
+						inline++
+					}
+				}
+			}
+		}
+	}
+	for _, want := range []string{"~/oc/config.json", "~/explicit.json", "$OPENCODE_CONFIG_CONTENT", filepath.Join(root, "repo", "opencode.json"), "./.opencode/opencode.jsonc"} {
+		if !got[want] {
+			t.Errorf("no OpenCode credential from %s: %v", want, got)
+		}
+	}
+	if inline != 2 {
+		t.Errorf("inline config: got %d credentials, want 2 (one through a relative {file:})", inline)
+	}
+	if len(got) != 5 {
+		t.Errorf("OpenCode sources: got %v, want exactly 5", got)
+	}
+}
+
 func TestZedLegacyPostureAndConfigDir(t *testing.T) {
 	home := t.TempDir()
 	xdg := filepath.Join(home, "xdg")
