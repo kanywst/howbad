@@ -630,7 +630,6 @@ func codexHome(env Env) string {
 	return filepath.Join(env.Home, ".codex")
 }
 
-// copilotHome: when COPILOT_HOME is set, the default is not read at all.
 // openCodeFiles follows OpenCode's config discovery: the system directory,
 // the global directory ($OPENCODE_CONFIG_DIR replaces it), $OPENCODE_CONFIG,
 // $OPENCODE_CONFIG_CONTENT, and opencode.json(c) and .opencode/opencode.json(c)
@@ -705,6 +704,7 @@ func expandOpenCodeFiles(env Env, data []byte, dir string, inline bool) []byte {
 	})
 }
 
+// copilotHome: when COPILOT_HOME is set, the default is not read at all.
 func copilotHome(env Env) string {
 	if d := env.Vars["COPILOT_HOME"]; d != "" {
 		return d
