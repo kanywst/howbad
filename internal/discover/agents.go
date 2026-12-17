@@ -297,6 +297,11 @@ func servers(doc map[string]any) map[string]map[string]any {
 	// before. Read both, so a mixed file loses nothing.
 	mcp, _ := doc["mcp"].(map[string]any)
 	v2, _ := mcp["servers"].(map[string]any)
+	// A V1 server can itself be named servers; a server has these fields, a
+	// V2 container does not.
+	if v2["type"] != nil || v2["command"] != nil || v2["url"] != nil {
+		v2 = nil
+	}
 	for _, name := range sortedKeys(v2) {
 		if sm, ok := v2[name].(map[string]any); ok {
 			put(name, sm)
@@ -681,16 +686,20 @@ var openCodeFileRef = regexp.MustCompile(`\{file:([^}]+)\}`)
 
 // expandOpenCodeFiles substitutes {file:path} the way OpenCode does before it
 // parses the config: relative to the config's directory, ~/ for home, and an
-// empty string when the file is missing. Inline configs have no directory, so
-// only absolute and ~/ paths resolve there.
+// empty string when the file is missing. An inline config has no directory of
+// its own, so relative paths resolve from the working directory OpenCode
+// starts in.
 func expandOpenCodeFiles(env Env, data []byte, dir string, inline bool) []byte {
+	if inline {
+		dir = env.Cwd
+	}
 	return openCodeFileRef.ReplaceAllFunc(data, func(m []byte) []byte {
 		p := string(openCodeFileRef.FindSubmatch(m)[1])
 		switch {
 		case strings.HasPrefix(p, "~/"):
 			p = filepath.Join(env.Home, p[2:])
 		case filepath.IsAbs(p):
-		case inline:
+		case dir == "":
 			return nil
 		default:
 			p = filepath.Join(dir, p)
