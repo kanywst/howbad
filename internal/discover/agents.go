@@ -290,15 +290,18 @@ func servers(doc map[string]any) map[string]map[string]any {
 			}
 		}
 	}
-	// OpenCode: mcp.servers since V2, server names directly under mcp before.
-	if mcp, ok := doc["mcp"].(map[string]any); ok {
-		if v2, ok := mcp["servers"].(map[string]any); ok {
-			mcp = v2
+	// OpenCode: mcp.servers since V2, server names directly under mcp
+	// before. Read both, so a mixed file loses nothing.
+	mcp, _ := doc["mcp"].(map[string]any)
+	v2, _ := mcp["servers"].(map[string]any)
+	for _, name := range sortedKeys(v2) {
+		if sm, ok := v2[name].(map[string]any); ok {
+			put(name, sm)
 		}
-		for _, name := range sortedKeys(mcp) {
-			if sm, ok := mcp[name].(map[string]any); ok {
-				put(name, sm)
-			}
+	}
+	for _, name := range sortedKeys(mcp) {
+		if sm, ok := mcp[name].(map[string]any); ok && (name != "servers" || v2 == nil) {
+			put(name, sm)
 		}
 	}
 	// Continue's legacy config.json nests them under experimental.

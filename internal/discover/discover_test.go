@@ -820,6 +820,8 @@ func TestOpenCodeMCP(t *testing.T) {
 `)
 	// V1 put server names directly under mcp.
 	write(t, filepath.Join(cwd, "opencode.json"), `{"mcp":{"p":{"type":"local","command":["x"],"environment":{"GITHUB_TOKEN":"`+ghp('d')+`"}}}}`)
+	// A mixed file: a V2 servers block beside a V1 entry.
+	write(t, filepath.Join(cwd, ".opencode", "opencode.jsonc"), `{"mcp":{"servers":{"a":{"environment":{"GITHUB_TOKEN":"`+ghp('e')+`"}}},"b":{"environment":{"GITHUB_TOKEN":"`+ghp('f')+`"}}}}`)
 
 	res := Run(context.Background(), Env{Home: home, Cwd: cwd, Vars: map[string]string{}})
 	var n, repoLocal int
@@ -833,9 +835,10 @@ func TestOpenCodeMCP(t *testing.T) {
 			}
 		}
 	}
-	// gh: command arg + environment; remote: header; ref: none; project: 1.
-	if n != 4 || repoLocal != 1 {
-		t.Errorf("OpenCode credentials: got %d (repo-local %d), want 4 (1): %+v", n, repoLocal, res.Credentials)
+	// gh: command arg + environment; remote: header; ref: none; project
+	// V1: 1; project mixed: 2.
+	if n != 6 || repoLocal != 3 {
+		t.Errorf("OpenCode credentials: got %d (repo-local %d), want 6 (3): %+v", n, repoLocal, res.Credentials)
 	}
 	var found bool
 	for _, a := range res.Agents {
