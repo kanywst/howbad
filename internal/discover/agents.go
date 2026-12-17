@@ -25,6 +25,8 @@ type agentFile struct {
 	settings bool
 	// jsonc: the editor writes comments and trailing commas into the file.
 	jsonc bool
+	// inline: the config itself, for configs passed in an environment variable.
+	inline string
 }
 
 // ClaudeManagedDir holds the admin-deployed settings and MCP servers that
@@ -72,9 +74,8 @@ func agentFiles(env Env) []agentFile {
 		{agent: "Codex", path: filepath.Join(codexHome(env), "config.toml"), toml: true},
 		{agent: "Continue", path: filepath.Join(h, ".continue", "config.yaml"), yaml: true},
 		{agent: "Continue", path: filepath.Join(h, ".continue", "config.json")},
-		{agent: "OpenCode", path: filepath.Join(xdgConfig(env), "opencode", "opencode.json"), jsonc: true},
-		{agent: "OpenCode", path: filepath.Join(xdgConfig(env), "opencode", "opencode.jsonc"), jsonc: true},
 	}
+	files = append(files, openCodeFiles(env)...)
 	files = append(files, continueBlocks(filepath.Join(h, ".continue", "mcpServers"), false)...)
 	if d := env.ClaudeManaged; d != "" {
 		files = append(files,
@@ -111,10 +112,6 @@ func agentFiles(env Env) []agentFile {
 			agentFile{agent: "Devin Desktop", path: filepath.Join(c, ".devin", "mcp_config.json"), project: true},
 			agentFile{agent: "Devin Desktop", path: filepath.Join(c, ".devin", "mcp_config.local.json"), project: true},
 			agentFile{agent: "Codex", path: filepath.Join(c, ".codex", "config.toml"), toml: true, project: true},
-			agentFile{agent: "OpenCode", path: filepath.Join(c, "opencode.json"), project: true, jsonc: true},
-			agentFile{agent: "OpenCode", path: filepath.Join(c, "opencode.jsonc"), project: true, jsonc: true},
-			agentFile{agent: "OpenCode", path: filepath.Join(c, ".opencode", "opencode.json"), project: true, jsonc: true},
-			agentFile{agent: "OpenCode", path: filepath.Join(c, ".opencode", "opencode.jsonc"), project: true, jsonc: true},
 		)
 	}
 	return files
@@ -152,8 +149,14 @@ func fromAgents(env Env) ([]cred.Credential, []Agent) {
 	bypassOffManaged, bypassOffUser, bypassAccepted := false, false, false
 	for _, f := range agentFiles(env) {
 		data, err := readConfig(f.path)
+		if f.inline != "" {
+			data, err = []byte(f.inline), nil
+		}
 		if err != nil {
 			continue
+		}
+		if f.agent == "OpenCode" {
+			data = expandOpenCodeFiles(env, data, filepath.Dir(f.path), f.inline != "")
 		}
 		doc := map[string]any{}
 		if f.toml {
@@ -628,6 +631,80 @@ func codexHome(env Env) string {
 }
 
 // copilotHome: when COPILOT_HOME is set, the default is not read at all.
+// openCodeFiles follows OpenCode's config discovery: the system directory,
+// the global directory ($OPENCODE_CONFIG_DIR replaces it), $OPENCODE_CONFIG,
+// $OPENCODE_CONFIG_CONTENT, and opencode.json(c) and .opencode/opencode.json(c)
+// in the working directory and every directory above it.
+func openCodeFiles(env Env) []agentFile {
+	var files []agentFile
+	add := func(dir string, names []string, project bool) {
+		for _, n := range names {
+			files = append(files, agentFile{agent: "OpenCode", path: filepath.Join(dir, n), jsonc: true, project: project})
+		}
+	}
+	names := []string{"opencode.json", "opencode.jsonc"}
+	switch env.GOOS {
+	case "darwin":
+		add("/Library/Application Support/opencode", names, false)
+	case "linux":
+		add("/etc/opencode", names, false)
+	case "windows":
+		if d := env.Vars["ProgramData"]; d != "" {
+			add(filepath.Join(d, "opencode"), names, false)
+		}
+	}
+	global := env.Vars["OPENCODE_CONFIG_DIR"]
+	if global == "" {
+		global = filepath.Join(xdgConfig(env), "opencode")
+	}
+	// config.json is the name OpenCode used before opencode.json.
+	add(global, append([]string{"config.json"}, names...), false)
+	if p := env.Vars["OPENCODE_CONFIG"]; p != "" {
+		files = append(files, agentFile{agent: "OpenCode", path: p, jsonc: true})
+	}
+	if c := env.Vars["OPENCODE_CONFIG_CONTENT"]; c != "" {
+		files = append(files, agentFile{agent: "OpenCode", path: "$OPENCODE_CONFIG_CONTENT", jsonc: true, inline: c})
+	}
+	if env.Cwd == "" {
+		return files
+	}
+	for d := env.Cwd; ; d = filepath.Dir(d) {
+		add(d, names, true)
+		add(filepath.Join(d, ".opencode"), names, true)
+		if filepath.Dir(d) == d {
+			break
+		}
+	}
+	return files
+}
+
+var openCodeFileRef = regexp.MustCompile(`\{file:([^}]+)\}`)
+
+// expandOpenCodeFiles substitutes {file:path} the way OpenCode does before it
+// parses the config: relative to the config's directory, ~/ for home, and an
+// empty string when the file is missing. Inline configs have no directory, so
+// only absolute and ~/ paths resolve there.
+func expandOpenCodeFiles(env Env, data []byte, dir string, inline bool) []byte {
+	return openCodeFileRef.ReplaceAllFunc(data, func(m []byte) []byte {
+		p := string(openCodeFileRef.FindSubmatch(m)[1])
+		switch {
+		case strings.HasPrefix(p, "~/"):
+			p = filepath.Join(env.Home, p[2:])
+		case filepath.IsAbs(p):
+		case inline:
+			return nil
+		default:
+			p = filepath.Join(dir, p)
+		}
+		b, err := readConfig(p)
+		if err != nil {
+			return nil
+		}
+		q, _ := json.Marshal(strings.TrimSpace(string(b)))
+		return q[1 : len(q)-1]
+	})
+}
+
 func copilotHome(env Env) string {
 	if d := env.Vars["COPILOT_HOME"]; d != "" {
 		return d

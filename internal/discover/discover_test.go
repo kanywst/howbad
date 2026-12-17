@@ -851,6 +851,49 @@ func TestOpenCodeMCP(t *testing.T) {
 	}
 }
 
+func TestOpenCodeLocationsAndFileRefs(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	ghp := func(r rune) string { return "ghp_" + strings.Repeat(string(r), 36) }
+	srv := func(v string) string { return `{"mcp":{"servers":{"s":{"environment":{"GITHUB_TOKEN":"` + v + `"}}}}}` }
+	dir := filepath.Join(home, "oc")
+	write(t, filepath.Join(dir, "config.json"), srv(ghp('a')))
+	write(t, filepath.Join(home, "explicit.json"), srv(ghp('b')))
+	// A parent of the working directory, and {file:} relative to it.
+	cwd := filepath.Join(root, "repo", "pkg")
+	write(t, filepath.Join(root, "repo", "opencode.json"), srv("{file:tok}"))
+	write(t, filepath.Join(root, "repo", "tok"), ghp('c')+"\n")
+	write(t, filepath.Join(cwd, ".opencode", "opencode.jsonc"), srv("{file:~/.secrets/tok}"))
+	write(t, filepath.Join(home, ".secrets", "tok"), ghp('d'))
+	// Missing file: OpenCode substitutes an empty string.
+	write(t, filepath.Join(cwd, "opencode.json"), srv("{file:missing}"))
+	// The default global directory is replaced, not added to.
+	write(t, filepath.Join(home, ".config", "opencode", "opencode.json"), srv(ghp('e')))
+
+	res := Run(context.Background(), Env{Home: home, Cwd: cwd, Vars: map[string]string{
+		"OPENCODE_CONFIG_DIR":     dir,
+		"OPENCODE_CONFIG":         filepath.Join(home, "explicit.json"),
+		"OPENCODE_CONFIG_CONTENT": srv(ghp('f')),
+	}})
+	got := map[string]bool{}
+	for _, c := range res.Credentials {
+		for _, a := range c.HandedTo {
+			if a == "OpenCode" {
+				for _, s := range c.Sources {
+					got[s] = true
+				}
+			}
+		}
+	}
+	for _, want := range []string{"~/oc/config.json", "~/explicit.json", "$OPENCODE_CONFIG_CONTENT", filepath.Join(root, "repo", "opencode.json"), "./.opencode/opencode.jsonc"} {
+		if !got[want] {
+			t.Errorf("no OpenCode credential from %s: %v", want, got)
+		}
+	}
+	if len(got) != 5 {
+		t.Errorf("OpenCode sources: got %v, want exactly 5", got)
+	}
+}
+
 func TestZedLegacyPostureAndConfigDir(t *testing.T) {
 	home := t.TempDir()
 	xdg := filepath.Join(home, "xdg")
