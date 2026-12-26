@@ -2,6 +2,9 @@
 
 # howbad
 
+> [!NOTE]
+> howbad is archived and no longer maintained (2026-12-27). v0.6.1 is the last release. Agents keep moving their config files and providers keep changing their permission APIs, so its report will miss more over time. To check what a single key can do, use [`trufflehog analyze`](https://github.com/trufflesecurity/trufflehog).
+
 **English** | [日本語](README.ja.md)
 
 [![CI](https://github.com/kanywst/howbad/actions/workflows/ci.yml/badge.svg)](https://github.com/kanywst/howbad/actions/workflows/ci.yml)

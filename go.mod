@@ -1,3 +1,4 @@
+// Deprecated: howbad is archived and no longer maintained.
 module github.com/kanywst/howbad
 
 go 1.27.0

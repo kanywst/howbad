@@ -2,6 +2,9 @@
 
 # howbad
 
+> [!NOTE]
+> howbad はアーカイブしました (2026-12-27)。最後のリリースは v0.6.1 で、更新はもうありません。エージェントの設定ファイルの場所も各サービスの権限 API も変わり続けるので、時間が経つほど見落としが増えます。鍵 1 本の権限を調べるなら [`trufflehog analyze`](https://github.com/trufflesecurity/trufflehog) を使ってください。
+
 [English](README.md) | **日本語**
 
 [![CI](https://github.com/kanywst/howbad/actions/workflows/ci.yml/badge.svg)](https://github.com/kanywst/howbad/actions/workflows/ci.yml)
